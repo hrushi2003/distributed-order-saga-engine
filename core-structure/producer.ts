@@ -8,7 +8,7 @@ export class KafkaProducerService {
 
     constructor() {
         this.producer = kafka.producer({
-            allowAutoTopicCreation: true,
+            allowAutoTopicCreation: false,
             idempotent: true,
             maxInFlightRequests: 5,
         });

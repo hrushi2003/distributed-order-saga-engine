@@ -1,18 +1,17 @@
 {
   "dependencies": {
     "dotenv": "^18.0.5",
-    "fs": "^0.0.1-security",
-    "kafkajs": "^2.2.4",
-    "path": "^0.12.7"
+    "kafkajs": "^2.2.4"
   },
   "scripts": {
-    "build": "tsc",
-    "init-topics": "ts-node src/admin.ts",
-    "produce": "ts-node src/producer.ts",
+    "typecheck": "tsc --noEmit",
+    "init-topics": "ts-node core-structure/admin.ts",
+    "produce": "ts-node core-structure/producer.ts",
     "test": "ts-node examples/test.ts",
     "demo": "ts-node examples/demo.ts",
-    "sms-demo": "ts-node src/sms-demo.ts",
-    "fraud-demo": "ts-node src/fraud-demo.ts"
+    "consumer": "ts-node examples/consumer-test.ts",
+    "inventory": "ts-node services/inventory-service.ts",
+    "payment": "ts-node services/payment-service.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.4",

@@ -1,6 +1,7 @@
 import {kafka,config} from "./config";
+import { topics } from "./types";
 
-export async function createTopicIfNotExists(topic: string = config.topic, numPartitions: number = 3, replicationFactor: number = 1)
+export async function createTopicIfNotExists(topic: string = config.topic, numPartitions: number = 2, replicationFactor: number = 1)
 {
     const admin = kafka.admin();
 
@@ -22,8 +23,16 @@ export async function createTopicIfNotExists(topic: string = config.topic, numPa
         try {
             const metadata = await admin.fetchTopicMetadata({ topics: [topic] });
             console.log(`[Admin] Metadata for "${topic}":`, JSON.stringify(metadata.topics[0], null, 2));
+            const partitions = metadata.topics[0].partitions.length;
+            if(partitions < numPartitions){
+                console.log(`[Admin] ${topic} has ${partitions} partition(s), increasing to ${numPartitions}`)
+                await admin.createPartitions({ topicPartitions: [{ topic, count: numPartitions }] })
+            }
+            else{
+                console.log("the partions are stated as required");
+            }
         }catch (e) {
-            console.log(`[Admin] Could not fetch metadata for "${topic}" yet.`);
+            console.log(`[Admin] Could not fetch metadata for "${topic}" yet. due to ${e}`);
         }
     }
     catch (error) {
@@ -36,8 +45,15 @@ export async function createTopicIfNotExists(topic: string = config.topic, numPa
     }  
 }
 
+async function main() {
+    for(let i = 0; i < topics.length; i++){
+        await createTopicIfNotExists(topics[i]);
+    }
+}
 if (require.main === module) {
-  createTopicIfNotExists()
-    .then(() => process.exit(0))
-    .catch(() => process.exit(1));
+    main().then(() => {
+        process.exit(0);
+    }).catch((e) => {
+        console.log(e);
+    })
 }
