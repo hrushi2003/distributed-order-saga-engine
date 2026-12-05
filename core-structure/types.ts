@@ -4,7 +4,10 @@ import { type } from "os";
 
 
 
-export const topics : string[] = ['order-events','inventory-commands','payment-commands'];
+export const topics : string[] = [
+  'order-events', 'inventory-commands', 'payment-commands',
+  'order-events.dlq', 'inventory-commands.dlq', 'payment-commands.dlq',
+];
 export interface MessageEnvelope<T> {
   eventId: string;
   eventType: string;
@@ -43,6 +46,17 @@ export type ProcessPayment = {
   amount : number,
   currency : string
 }
+
+export type DeadLetter = {
+  originalTopic: string;
+  partition: number;
+  offset: string;
+  key: string | null;
+  value: string;      // the raw message text, exactly as received
+  error: string;
+  attempts: number;   // 0 for bad JSON
+  failedAt: string;
+};
 
 
 export type InventoryReserved = { orderId: string };
