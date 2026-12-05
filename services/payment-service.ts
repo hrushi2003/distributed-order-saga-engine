@@ -4,6 +4,8 @@ import {MessageHandler, ProcessPayment, PaymentCompleted, PaymentFailed} from ".
 
 
 var accountBal = 2000;
+
+const payments = new Map<string, { orderId: string; transId: string }>();
 const consumer = new KafkaConsumerService('payment-service');
 const producer = new KafkaProducerService();
 const handler : MessageHandler<ProcessPayment> = async (envelope) => {
@@ -11,13 +13,31 @@ const handler : MessageHandler<ProcessPayment> = async (envelope) => {
 
     const {orderId, amount,currency } = envelope.payload;
 
+    if(payments.has(orderId)){
+
+        const event : PaymentCompleted = {
+            orderId,
+            transactionId : payments.get(orderId)?.transId ?? ""
+        }
+
+        await producer.sendMessage('order-events',orderId,event,'PaymentCompleted');
+        console.log(`[Payment] completed for ${orderId} with ${event.transactionId}`);
+        return;
+    }
+
     const available = accountBal;
     if(amount <= 1000){
         accountBal = available - amount;
         const event : PaymentCompleted = {
             orderId,
-            transactionId : 't-1'
+            transactionId : `txn_${orderId}_${Date.now()}`
         }
+
+        const transactionId = event.transactionId;
+        payments.set(orderId,{
+            orderId,
+            transId : transactionId
+        })
         await producer.sendMessage('order-events',orderId,event,'PaymentCompleted');
         console.log(`[Payment] completed for ${orderId} with ${event.transactionId}`);
     }

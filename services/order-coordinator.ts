@@ -31,6 +31,10 @@ const handler: MessageHandler<unknown> = async (envelope) => {
     case "OrderCreated": {
       const order = envelope.payload as OrderCreated;
 
+      if(sagas.has(order.orderId)){
+        console.log("ignoring duplicate order");
+        break;
+      }
       sagas.set(order.orderId, { ...order, status: "CREATED" });
 
       const command: ReserveInventory = {
@@ -58,6 +62,11 @@ const handler: MessageHandler<unknown> = async (envelope) => {
         break;
       }
 
+      if (saga.status !== 'CREATED') {
+        console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
+        break;
+    }
+
       saga.status = transition(saga.status, "INVENTORY_RESERVED");
 
       const command: ProcessPayment = {
@@ -82,25 +91,19 @@ const handler: MessageHandler<unknown> = async (envelope) => {
         console.log("[saga-ordinator] order id missing");
         return;
       }
-      saga.status = transition(saga?.status, "COMPENSATING");
 
-      const command: ReleaseInventory = {
-        orderId: order.orderId,
-        productId: saga.productId,
-        quantity: saga.quantity,
-      };
+      if (saga.status !== 'CREATED') {
+        console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
+        break;
+    }
+
+    saga.status = transition(saga.status, "CANCELLED");
+
       console.log(
         "[Saga-coordinator] the order id " +
           order.orderId +
           " is failed due to " +
           order.reason
-      );
-
-      await producer.sendMessage(
-        "inventory-commands",
-        order.orderId,
-        command,
-        "ReleaseInventory"
       );
       break;
     }
@@ -110,6 +113,11 @@ const handler: MessageHandler<unknown> = async (envelope) => {
       if (!saga) {
         return;
       }
+
+      if (saga.status !== 'INVENTORY_RESERVED') {
+        console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
+        break;
+    }
       saga.status = transition(saga.status, "PAID");
       saga.status = transition(saga.status, "COMPLETED");
 
@@ -121,6 +129,11 @@ const handler: MessageHandler<unknown> = async (envelope) => {
       if (!saga) {
         return;
       }
+
+      if (saga.status !== 'INVENTORY_RESERVED') {
+        console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
+        break;
+    }
       // 1. move to the "cleaning up" state
       saga.status = transition(saga.status, "COMPENSATING");
 
@@ -151,6 +164,11 @@ const handler: MessageHandler<unknown> = async (envelope) => {
       if (!saga) {
         return;
       }
+
+      if (saga.status !== 'COMPENSATING') {
+        console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
+        break;
+    }
       saga.status = transition(saga.status, "CANCELLED");
 
       console.log(`${orderId} CANCELLED (compensated)`);
