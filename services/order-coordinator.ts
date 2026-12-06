@@ -1,4 +1,5 @@
 import { KafkaConsumerService } from "../core-structure/consumer";
+import { pool } from "../core-structure/db";
 import { OrderStatus, transition } from "../core-structure/order-state";
 import { KafkaProducerService } from "../core-structure/producer";
 import {
@@ -13,15 +14,8 @@ import {
   ReleaseInventory,
   ReserveInventory,
 } from "../core-structure/types";
+import { createSaga, getSaga, moveStatus } from "./saga-store";
 
-type OrderSaga = {
-  orderId: string;
-  status: OrderStatus;
-  productId: string;
-  quantity: number;
-  price: number;
-};
-const sagas = new Map<string, OrderSaga>();
 
 const consumer = new KafkaConsumerService("order-coordinator");
 const producer = new KafkaProducerService();
@@ -31,11 +25,11 @@ const handler: MessageHandler<unknown> = async (envelope) => {
     case "OrderCreated": {
       const order = envelope.payload as OrderCreated;
 
-      if(sagas.has(order.orderId)){
-        console.log("ignoring duplicate order");
-        break;
+      const created = await createSaga({ ...order, status: "CREATED" });
+      if (!created) { 
+        console.log("duplicate entry found");
+        break; 
       }
-      sagas.set(order.orderId, { ...order, status: "CREATED" });
 
       const command: ReserveInventory = {
         orderId: order.orderId,
@@ -55,20 +49,17 @@ const handler: MessageHandler<unknown> = async (envelope) => {
 
     case "InventoryReserved": {
       const order = envelope.payload as InventoryReserved;
-      const saga = sagas.get(order.orderId);
+      const saga = await getSaga(order.orderId);
 
       if (saga == null) {
         console.log("[Saga-coordinator] order id missing");
         break;
       }
 
-      if (saga.status !== 'CREATED') {
+      if (!(await moveStatus(order.orderId,'CREATED','INVENTORY_RESERVED'))) {
         console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
         break;
     }
-
-      saga.status = transition(saga.status, "INVENTORY_RESERVED");
-
       const command: ProcessPayment = {
         orderId: order.orderId,
         amount: saga.price * saga.quantity,
@@ -86,18 +77,16 @@ const handler: MessageHandler<unknown> = async (envelope) => {
 
     case "InventoryFailed": {
       const order = envelope.payload as InventoryFailed;
-      const saga = sagas.get(order.orderId);
+      const saga = await getSaga(order.orderId);
       if (!saga) {
         console.log("[saga-ordinator] order id missing");
         return;
       }
 
-      if (saga.status !== 'CREATED') {
+      if (!(await moveStatus(order.orderId,'CREATED','CANCELLED'))) {
         console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
         break;
-    }
-
-    saga.status = transition(saga.status, "CANCELLED");
+      }
 
       console.log(
         "[Saga-coordinator] the order id " +
@@ -109,33 +98,34 @@ const handler: MessageHandler<unknown> = async (envelope) => {
     }
     case "PaymentCompleted": {
       const payment = envelope.payload as PaymentCompleted;
-      const saga = sagas.get(payment.orderId);
+      const saga = await getSaga(payment.orderId);
       if (!saga) {
         return;
       }
 
-      if (saga.status !== 'INVENTORY_RESERVED') {
+    if (!(await moveStatus(payment.orderId,'INVENTORY_RESERVED','PAID'))) {
         console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
         break;
     }
-      saga.status = transition(saga.status, "PAID");
-      saga.status = transition(saga.status, "COMPLETED");
+
+    if (!(await moveStatus(payment.orderId,'PAID','COMPLETED'))) {
+      console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
+      break;
+    }
 
       break;
     }
     case "PaymentFailed": {
       const payment = envelope.payload as PaymentFailed;
-      const saga = sagas.get(payment.orderId);
+      const saga = await getSaga(payment.orderId);
       if (!saga) {
         return;
       }
 
-      if (saga.status !== 'INVENTORY_RESERVED') {
+      if (!(await moveStatus(payment.orderId,'INVENTORY_RESERVED','COMPENSATING'))) {
         console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
         break;
     }
-      // 1. move to the "cleaning up" state
-      saga.status = transition(saga.status, "COMPENSATING");
 
       // 2. build the undo command, using data the coordinator SAVED in the saga
       const command: ReleaseInventory = {
@@ -160,16 +150,15 @@ const handler: MessageHandler<unknown> = async (envelope) => {
 
     case "InventoryReleased": {
       const { orderId } = envelope.payload as InventoryReleased;
-      const saga = sagas.get(orderId);
+      const saga = await getSaga(orderId);
       if (!saga) {
         return;
       }
 
-      if (saga.status !== 'COMPENSATING') {
+      if (!(await moveStatus(orderId,'COMPENSATING','CANCELLED'))) {
         console.log(`[Coordinator] ignoring duplicate/late ${envelope.eventType} for ${saga.orderId} (status: ${saga.status})`);
         break;
     }
-      saga.status = transition(saga.status, "CANCELLED");
 
       console.log(`${orderId} CANCELLED (compensated)`);
       break;
@@ -188,6 +177,7 @@ async function main() {
 const shutdown = async (signal: string) => {
   await consumer.disconnect();
   await producer.disconnect();
+  await pool.end();
   process.exit(0);
 };
 

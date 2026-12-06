@@ -20,5 +20,18 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "FALSE"    # same lesson as your producer setting!
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+  postgres:
+    image: postgres:17
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: saga
+      POSTGRES_PASSWORD: saga        # local only, AWS will use SSM
+      POSTGRES_DB: saga
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d
 volumes:
   kafka-data:
+  pg-data:

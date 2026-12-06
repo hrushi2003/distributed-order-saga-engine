@@ -1,13 +1,15 @@
 {
   "dependencies": {
     "dotenv": "^18.0.5",
-    "kafkajs": "^2.2.4"
+    "kafkajs": "^2.2.4",
+    "pg": "^8.23.1"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "init-topics": "ts-node core-structure/admin.ts",
     "produce": "ts-node core-structure/producer.ts",
-    "test": "ts-node examples/test.ts",
+    "send-orders": "ts-node examples/test.ts",
+    "test": "vitest run",
     "demo": "ts-node examples/demo.ts",
     "consumer": "ts-node examples/consumer-test.ts",
     "inventory": "ts-node services/inventory-service.ts",
@@ -15,7 +17,9 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.4",
+    "@types/pg": "^8.23.1",
     "ts-node": "^10.9.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^5.1.2"
   }
 }
