@@ -1,8 +1,10 @@
 {
   "dependencies": {
     "dotenv": "^18.0.5",
+    "express": "^5.3.0",
     "kafkajs": "^2.2.4",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -10,12 +12,14 @@
     "produce": "ts-node core-structure/producer.ts",
     "send-orders": "ts-node examples/test.ts",
     "test": "vitest run",
+    "api": "ts-node api/server.ts",
     "demo": "ts-node examples/demo.ts",
     "consumer": "ts-node examples/consumer-test.ts",
     "inventory": "ts-node services/inventory-service.ts",
     "payment": "ts-node services/payment-service.ts"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^26.6.4",
     "@types/pg": "^8.23.1",
     "ts-node": "^10.9.2",
