@@ -55,3 +55,10 @@ if (config.saslUsername && config.saslPassword) {
 }
 
 export const kafka = new Kafka(kafkaConfig);
+
+export const KafkaFailFast = new Kafka({
+  ...kafkaConfig,
+  retry : {
+    initialRetryTime : 100, retries : 2, maxRetryTime : 1000
+  }
+})

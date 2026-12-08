@@ -1,4 +1,4 @@
-import {Producer, CompressionTypes,RecordMetadata} from "kafkajs";
+import {Producer, CompressionTypes,RecordMetadata, Kafka} from "kafkajs";
 import {kafka,config} from "./config";
 import { MessageEnvelope } from './types';
 
@@ -6,8 +6,8 @@ export class KafkaProducerService {
     private producer: Producer;
     private isConnected: boolean = false;
 
-    constructor() {
-        this.producer = kafka.producer({
+    constructor(client : Kafka = kafka) {
+        this.producer = client.producer({
             allowAutoTopicCreation: false,
             idempotent: true,
             maxInFlightRequests: 5,
