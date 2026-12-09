@@ -1,0 +1,9 @@
+node_modules
+dist
+.git
+*.log
+.DS_Store
+ca.pem
+.env.*
+!.env.example
+.env

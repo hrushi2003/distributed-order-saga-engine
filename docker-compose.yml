@@ -1,18 +1,35 @@
+# Settings shared by every app container (inside Docker, use service names, not localhost)
+x-app-env: &app-env
+  KAFKA_BROKERS: kafka:29092
+  KAFKA_CLIENT_ID: order-service
+  KAFKA_SSL: "false"
+  DATABASE_URL: postgres://saga:saga@postgres:5432/saga
+
+# App containers start only when Kafka + Postgres are READY and topics exist
+x-app-deps: &app-deps
+  kafka:
+    condition: service_healthy
+  postgres:
+    condition: service_healthy
+  init-topics:
+    condition: service_completed_successfully
+
 services:
   kafka:
     image: apache/kafka:3.9.0
     container_name: kafka
     ports:
-      - "9092:9092"          # laptop:container, Kafka's client port
+      - "9092:9092"          # laptop:container, the EXTERNAL door for your Mac
     volumes:
       - kafka-data:/var/lib/kafka/data    # volume-name : folder-inside-container
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller  # this one container plays BOTH roles (comma-separated)
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092   # what address can YOUR LAPTOP reach?
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092   # containers vs your Mac
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1   # only 1 broker, so we can't keep 3 copies
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -20,6 +37,13 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "FALSE"    # same lesson as your producer setting!
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:29092", "--list"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
   postgres:
     image: postgres:17
     container_name: postgres
@@ -32,6 +56,58 @@ services:
     volumes:
       - pg-data:/var/lib/postgresql/data
       - ./db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "saga", "-d", "saga"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # runs once: creates the topics, then exits with 0
+  init-topics:
+    build: .
+    image: saga-engine
+    command: ["node", "dist/core-structure/admin.js"]
+    environment: *app-env
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  api:
+    image: saga-engine
+    command: ["node", "dist/api/server.js"]
+    ports:
+      - "3000:3000"
+    environment: *app-env
+    restart: unless-stopped
+    depends_on: *app-deps
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  coordinator:
+    image: saga-engine
+    command: ["node", "dist/services/order-coordinator.js"]
+    environment: *app-env
+    restart: unless-stopped
+    depends_on: *app-deps
+
+  inventory:
+    image: saga-engine
+    command: ["node", "dist/services/inventory-service.js"]
+    environment: *app-env
+    restart: unless-stopped
+    depends_on: *app-deps
+
+  payment:
+    image: saga-engine
+    command: ["node", "dist/services/payment-service.js"]
+    environment: *app-env
+    restart: unless-stopped
+    depends_on: *app-deps
+
 volumes:
   kafka-data:
   pg-data:

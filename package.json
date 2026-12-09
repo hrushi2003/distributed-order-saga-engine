@@ -16,7 +16,13 @@
     "demo": "ts-node examples/demo.ts",
     "consumer": "ts-node examples/consumer-test.ts",
     "inventory": "ts-node services/inventory-service.ts",
-    "payment": "ts-node services/payment-service.ts"
+    "payment": "ts-node services/payment-service.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start:api": "node dist/api/server.js",
+    "start:coordinator": "node dist/services/order-coordinator.js",
+    "start:inventory": "node dist/services/inventory-service.js",
+    "start:payment": "node dist/services/payment-service.js",
+    "start:topics": "node dist/core-structure/admin.js"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
