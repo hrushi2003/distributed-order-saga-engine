@@ -44,8 +44,11 @@ Order Coordinator ──ReserveInventory──► inventory-commands ──► I
 - **Reliable producer.** Idempotent producer, `acks: all`, auto topic creation disabled, and `orderId` as the message key so each order's events stay ordered on one partition.
 - **Versioned event envelope.** `eventId`, `eventType`, `version`, `payload` and metadata (`correlationId`, `source`, `timestamp`).
 - **Graceful shutdown** on `SIGINT` / `SIGTERM`.
-- **Unit tests** for the order state machine with Vitest.
-- **Local infrastructure** with Docker Compose: single-node KRaft Kafka and Postgres 17, both on persistent volumes.
+- **Tests.** Vitest unit tests for the order state machine, plus API route tests with supertest and mocked stores (no Kafka or Postgres needed).
+- **Fully containerized.** One `docker compose up` runs Kafka, Postgres, the API and all three services.
+- **Small, safe image.** A multi-stage Dockerfile compiles TypeScript in a build stage and ships only `dist/` and production dependencies (about 257 MB), running as the non-root `node` user.
+- **Ordered startup.** Health checks on Kafka, Postgres and the API. App containers wait until Kafka and Postgres are healthy and a one-shot `init-topics` container has created the topics, so nothing crashes on startup.
+- **Two Kafka listeners.** Containers reach Kafka at `kafka:29092`; your machine still uses `localhost:9092`.
 
 ## Database
 
@@ -69,7 +72,8 @@ docker exec -i postgres psql -U saga -d saga < db/004_idempotency_keys.sql
 
 ```
 api/
-  server.ts              Express app: routes, validation, error handling
+  app.ts                 Express app: routes, validation, error handling (+ app.test.ts)
+  server.ts              Startup: connects the producer, listens, graceful shutdown
   product-store.ts       Product prices
   idempotency-store.ts   Idempotency-Key records
 core-structure/
@@ -89,23 +93,50 @@ services/
   payment-store.ts       Payment records
 db/                      SQL migrations (001–004)
 examples/                Test producers and a debug consumer
-docker-compose.yml       Local Kafka (KRaft) and Postgres
+Dockerfile               Multi-stage build for all app services
+docker-compose.yml       Kafka, Postgres, init-topics, api, coordinator, inventory, payment
+tsconfig.build.json      Compiles the services to dist/
 ```
 
-## Running locally
+## Running with Docker (recommended)
+
+```bash
+docker compose up -d --build   # builds the image and starts everything in order
+docker compose ps              # kafka, postgres, api healthy; init-topics Exited (0)
+
+# place an order and check its status
+curl -i -X POST localhost:3000/orders \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: my-key-1" \
+  -d '{"productId":"p-1","quantity":1}'
+curl localhost:3000/orders/<orderId>
+
+docker compose logs -f coordinator   # follow one service
+docker compose down                  # stop (data is kept in volumes)
+```
+
+`docker compose down -v` also deletes the volumes, which wipes all orders, stock and Kafka data.
+
+## Running for development
+
+Run only the infrastructure in Docker and the services on your machine with `ts-node`:
 
 ```bash
 npm install
 cp .env.example .env          # Kafka brokers and DATABASE_URL
-docker compose up -d          # Kafka on localhost:9092, Postgres on localhost:5432
+docker compose up -d kafka postgres
 npm run init-topics           # create topics and DLQ topics
-npm test                      # unit tests
+npm test                      # unit and API tests
 
 # in separate terminals
 npx ts-node services/order-coordinator.ts
 npm run inventory
 npm run payment
 npm run api                   # HTTP API on localhost:3000
+
+# or run the compiled JavaScript
+npm run build
+npm run start:api
 
 # place an order and check its status
 curl -i -X POST localhost:3000/orders \
@@ -124,8 +155,8 @@ docker exec postgres psql -U saga -d saga -c "SELECT order_id, status FROM sagas
 
 ## Roadmap
 
-- **API tests.** Vitest + supertest for the HTTP routes.
-- **Containers and AWS.** Dockerfiles for every service, then deploy with RDS Postgres, EC2 and CloudWatch logs.
+- **AWS.** Deploy with RDS Postgres, EC2 running Docker Compose, SSM Parameter Store for secrets and CloudWatch logs.
+- **CI/CD.** GitHub Actions to run the tests and build the image on every push.
 - **Transactional outbox.** Save the state change and the outgoing command in one transaction, so a failed publish can't leave a saga stuck.
 - **Timeouts.** Cancel and compensate sagas that wait too long for a reply.
 - **More tests.** Handler and store tests, and end-to-end tests against real Kafka and Postgres (Testcontainers).
