@@ -49,6 +49,7 @@ Order Coordinator ──ReserveInventory──► inventory-commands ──► I
 - **Small, safe image.** A multi-stage Dockerfile compiles TypeScript in a build stage and ships only `dist/` and production dependencies (about 257 MB), running as the non-root `node` user.
 - **Ordered startup.** Health checks on Kafka, Postgres and the API. App containers wait until Kafka and Postgres are healthy and a one-shot `init-topics` container has created the topics, so nothing crashes on startup.
 - **Two Kafka listeners.** Containers reach Kafka at `kafka:29092`; your machine still uses `localhost:9092`.
+- **Deployed on AWS.** Runs on an EC2 instance with Docker Compose, with state in a private Amazon RDS for PostgreSQL instance over SSL. The same compose file works locally and on AWS: set `APP_DATABASE_URL` to switch from the local Postgres container to RDS.
 
 ## Database
 
@@ -95,6 +96,7 @@ db/                      SQL migrations (001–004)
 examples/                Test producers and a debug consumer
 Dockerfile               Multi-stage build for all app services
 docker-compose.yml       Kafka, Postgres, init-topics, api, coordinator, inventory, payment
+                         (APP_DATABASE_URL switches the database to RDS)
 tsconfig.build.json      Compiles the services to dist/
 ```
 
@@ -116,6 +118,77 @@ docker compose down                  # stop (data is kept in volumes)
 ```
 
 `docker compose down -v` also deletes the volumes, which wipes all orders, stock and Kafka data.
+
+## Deploying to AWS
+
+```
+Client ──HTTP :3000──▶ EC2 (Docker Compose: api, coordinator, inventory, payment, Kafka)
+                              │  private VPC, SSL
+                              ▼
+                        RDS PostgreSQL (no public access)
+```
+
+**AWS resources**
+
+| Resource | Setup |
+|---|---|
+| EC2 | `t3.micro`, Amazon Linux 2023, Docker, Compose plugin, buildx ≥ 0.17, 2 GB swap (Kafka needs more than 1 GB of RAM) |
+| RDS | PostgreSQL 17, `db.t4g.micro`, single-AZ, **public access off**, initial database `saga` |
+| Security groups | EC2 allows SSH (22) and the API (3000) from your IP only. RDS allows 5432 only from the EC2 instance (created by "Connect to an EC2 compute resource"). |
+
+**1. Prepare the server** (over SSH)
+
+```bash
+# swap
+sudo dd if=/dev/zero of=/swapfile bs=128M count=16
+sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile swap swap defaults 0 0' | sudo tee -a /etc/fstab
+
+# docker compose + a recent buildx
+sudo mkdir -p /usr/local/lib/docker/cli-plugins
+sudo curl -SL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-x86_64 \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+mkdir -p ~/.docker/cli-plugins
+curl -fSL https://github.com/docker/buildx/releases/download/v0.19.3/buildx-v0.19.3.linux-amd64 \
+  -o ~/.docker/cli-plugins/docker-buildx
+chmod +x ~/.docker/cli-plugins/docker-buildx
+
+sudo dnf install -y git
+git clone https://github.com/hrushi2003/distributed-order-saga-engine.git
+cd distributed-order-saga-engine
+```
+
+**2. Create the tables on RDS** (once). RDS does not run `db/` automatically, so use `psql` from the `postgres:17` image:
+
+```bash
+DB_HOST=<your-rds-endpoint>
+read -s DB_PASS
+docker run --rm -v "$PWD/db:/db" -e PGPASSWORD="$DB_PASS" postgres:17 \
+  psql "host=$DB_HOST user=saga dbname=saga sslmode=require" -v ON_ERROR_STOP=1 \
+  -f /db/001_sagas.sql -f /db/002_inventory_payments.sql \
+  -f /db/003_product_prices.sql -f /db/004_idempotency_keys.sql
+```
+
+**3. Point the app at RDS.** Compose reads `APP_DATABASE_URL` from a `.env` file next to `docker-compose.yml` and falls back to the local container when it is not set:
+
+```bash
+printf 'APP_DATABASE_URL=postgres://saga:%s@%s:5432/saga?sslmode=no-verify\n' "$DB_PASS" "$DB_HOST" > .env
+chmod 600 .env
+```
+
+`sslmode=no-verify` encrypts the connection without checking the certificate, because Node does not trust the Amazon RDS CA by default. Use `verify-full` with the RDS CA bundle for production. The variable is `APP_DATABASE_URL`, not `DATABASE_URL`, so a local `.env` used for development can't redirect the containers.
+
+**4. Build and start**
+
+```bash
+docker compose build        # build saga-engine first; the other services only reference the image
+docker compose up -d
+docker compose ps
+curl http://<ec2-public-ip>:3000/health
+```
+
+**Saving costs:** stop the EC2 instance and the RDS database when you are not using them. A stopped RDS instance starts again on its own after 7 days. The EC2 public IP changes on every start, so update the security group rules to your current IP.
 
 ## Running for development
 
@@ -155,7 +228,7 @@ docker exec postgres psql -U saga -d saga -c "SELECT order_id, status FROM sagas
 
 ## Roadmap
 
-- **AWS.** Deploy with RDS Postgres, EC2 running Docker Compose, SSM Parameter Store for secrets and CloudWatch logs.
+- **AWS, next steps.** Load the database password from SSM Parameter Store through an IAM role instead of `.env`, ship container logs to CloudWatch, verify the RDS certificate (`verify-full`), and optionally move Kafka to a managed service.
 - **CI/CD.** GitHub Actions to run the tests and build the image on every push.
 - **Transactional outbox.** Save the state change and the outgoing command in one transaction, so a failed publish can't leave a saga stuck.
 - **Timeouts.** Cancel and compensate sagas that wait too long for a reply.
