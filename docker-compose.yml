@@ -3,7 +3,8 @@ x-app-env: &app-env
   KAFKA_BROKERS: kafka:29092
   KAFKA_CLIENT_ID: order-service
   KAFKA_SSL: "false"
-  DATABASE_URL: postgres://saga:saga@postgres:5432/saga
+  # On EC2, set APP_DATABASE_URL in .env to use RDS; otherwise the local postgres container is used
+  DATABASE_URL: ${APP_DATABASE_URL:-postgres://saga:saga@postgres:5432/saga}
 
 # App containers start only when Kafka + Postgres are READY and topics exist
 x-app-deps: &app-deps
