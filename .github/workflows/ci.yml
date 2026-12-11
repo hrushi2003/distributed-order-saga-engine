@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:                    # every push, any branch
+  pull_request:
+    branches: [main]       # and every PR into main
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5          # download your repo onto the runner
+
+      - uses: actions/setup-node@v5        # install Node
+        with:
+          node-version: 22
+          cache: npm                       # reuse downloaded packages between runs
+
+      - run: npm ci                     # clean install from package-lock.json
+      - run: npm run typecheck                  # type errors?
+      - run: npm run test                      # unit + API tests
+      - run: npm run build                 # compiles to dist/
+      - run: docker build -t saga-engine . # the Dockerfile still builds?
