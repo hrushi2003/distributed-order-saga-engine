@@ -50,6 +50,7 @@ Order Coordinator ──ReserveInventory──► inventory-commands ──► I
 - **Ordered startup.** Health checks on Kafka, Postgres and the API. App containers wait until Kafka and Postgres are healthy and a one-shot `init-topics` container has created the topics, so nothing crashes on startup.
 - **Two Kafka listeners.** Containers reach Kafka at `kafka:29092`; your machine still uses `localhost:9092`.
 - **Deployed on AWS.** Runs on an EC2 instance with Docker Compose, with state in a private Amazon RDS for PostgreSQL instance over SSL. The same compose file works locally and on AWS: set `APP_DATABASE_URL` to switch from the local Postgres container to RDS.
+- **No secrets on disk.** On AWS the database URL is an encrypted SecureString in SSM Parameter Store. The EC2 instance reads it through an IAM role limited to `ssm:GetParameter` on `/saga/*`, so the server holds no password file and no AWS access keys.
 
 ## Database
 
@@ -94,6 +95,7 @@ services/
   payment-store.ts       Payment records
 db/                      SQL migrations (001–004)
 examples/                Test producers and a debug consumer
+scripts/up-aws.sh        Starts the stack on EC2 with the database URL from SSM
 Dockerfile               Multi-stage build for all app services
 docker-compose.yml       Kafka, Postgres, init-topics, api, coordinator, inventory, payment
                          (APP_DATABASE_URL switches the database to RDS)
@@ -123,9 +125,9 @@ docker compose down                  # stop (data is kept in volumes)
 
 ```
 Client ──HTTP :3000──▶ EC2 (Docker Compose: api, coordinator, inventory, payment, Kafka)
-                              │  private VPC, SSL
-                              ▼
-                        RDS PostgreSQL (no public access)
+                              │  private VPC, SSL          ▲ IAM role
+                              ▼                            │
+                        RDS PostgreSQL (no public access)  SSM Parameter Store (/saga/database-url)
 ```
 
 **AWS resources**
@@ -135,6 +137,8 @@ Client ──HTTP :3000──▶ EC2 (Docker Compose: api, coordinator, inventor
 | EC2 | `t3.micro`, Amazon Linux 2023, Docker, Compose plugin, buildx ≥ 0.17, 2 GB swap (Kafka needs more than 1 GB of RAM) |
 | RDS | PostgreSQL 17, `db.t4g.micro`, single-AZ, **public access off**, initial database `saga` |
 | Security groups | EC2 allows SSH (22) and the API (3000) from your IP only. RDS allows 5432 only from the EC2 instance (created by "Connect to an EC2 compute resource"). |
+| SSM Parameter Store | `/saga/database-url`, type **SecureString** (default `aws/ssm` KMS key), Standard tier |
+| IAM role | `saga-server-role`, trusted by EC2 and attached to the instance. Its only permission is `ssm:GetParameter` on `arn:aws:ssm:<region>:<account-id>:parameter/saga/*`. |
 
 **1. Prepare the server** (over SSH)
 
@@ -170,25 +174,38 @@ docker run --rm -v "$PWD/db:/db" -e PGPASSWORD="$DB_PASS" postgres:17 \
   -f /db/003_product_prices.sql -f /db/004_idempotency_keys.sql
 ```
 
-**3. Point the app at RDS.** Compose reads `APP_DATABASE_URL` from a `.env` file next to `docker-compose.yml` and falls back to the local container when it is not set:
+**3. Store the database URL in SSM.** Create the SecureString parameter `/saga/database-url` (in the console, or from any machine with permission to write it):
 
-```bash
-printf 'APP_DATABASE_URL=postgres://saga:%s@%s:5432/saga?sslmode=no-verify\n' "$DB_PASS" "$DB_HOST" > .env
-chmod 600 .env
+```
+postgres://saga:<password>@<your-rds-endpoint>:5432/saga?sslmode=no-verify
 ```
 
-`sslmode=no-verify` encrypts the connection without checking the certificate, because Node does not trust the Amazon RDS CA by default. Use `verify-full` with the RDS CA bundle for production. The variable is `APP_DATABASE_URL`, not `DATABASE_URL`, so a local `.env` used for development can't redirect the containers.
+Then attach `saga-server-role` to the instance (EC2 → Actions → Security → Modify IAM role) and check it from the server:
+
+```bash
+aws sts get-caller-identity          # Arn shows assumed-role/saga-server-role/<instance-id>
+aws ssm get-parameter --name /saga/database-url --with-decryption \
+  --query Parameter.Value --output text --region ap-southeast-2 | sed 's/:[^:@]*@/:***@/'
+```
+
+`sslmode=no-verify` encrypts the connection without checking the certificate, because Node does not trust the Amazon RDS CA by default. Use `verify-full` with the RDS CA bundle for production.
 
 **4. Build and start**
 
 ```bash
 docker compose build        # build saga-engine first; the other services only reference the image
-docker compose up -d
+./scripts/up-aws.sh         # loads the URL from SSM, then runs docker compose up -d
 docker compose ps
 curl http://<ec2-public-ip>:3000/health
 ```
 
-**Saving costs:** stop the EC2 instance and the RDS database when you are not using them. A stopped RDS instance starts again on its own after 7 days. The EC2 public IP changes on every start, so update the security group rules to your current IP.
+`scripts/up-aws.sh` reads `/saga/database-url` from SSM into `APP_DATABASE_URL` in memory only and passes any extra arguments to `docker compose up -d` (for example `--build`). If the SSM call fails, the script stops before starting anything.
+
+> **Always start the stack on EC2 with `./scripts/up-aws.sh`.** Compose falls back to the local Postgres container when `APP_DATABASE_URL` is not set, so a plain `docker compose up -d` would quietly send orders to the wrong database.
+
+The variable is `APP_DATABASE_URL`, not `DATABASE_URL`, so a local `.env` used for development can't redirect the containers. Without SSM you can still put `APP_DATABASE_URL=...` in a `.env` file next to `docker-compose.yml` (`chmod 600`), but then the password sits on disk.
+
+**Saving costs:** stop the EC2 instance and the RDS database when you are not using them. A stopped RDS instance starts again on its own after 7 days. When you come back, start RDS first, then EC2, then run `./scripts/up-aws.sh`. The EC2 public IP changes on every start, so update the security group rules to your current IP.
 
 ## Running for development
 
@@ -228,7 +245,7 @@ docker exec postgres psql -U saga -d saga -c "SELECT order_id, status FROM sagas
 
 ## Roadmap
 
-- **AWS, next steps.** Load the database password from SSM Parameter Store through an IAM role instead of `.env`, ship container logs to CloudWatch, verify the RDS certificate (`verify-full`), and optionally move Kafka to a managed service.
+- **AWS, next steps.** Ship container logs to CloudWatch, verify the RDS certificate (`verify-full`), stop running the unused Postgres container on EC2, and optionally move Kafka to a managed service.
 - **CI/CD.** GitHub Actions to run the tests and build the image on every push.
 - **Transactional outbox.** Save the state change and the outgoing command in one transaction, so a failed publish can't leave a saga stuck.
 - **Timeouts.** Cancel and compensate sagas that wait too long for a reply.
